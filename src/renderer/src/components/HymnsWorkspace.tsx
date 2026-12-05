@@ -122,6 +122,10 @@ export function HymnsWorkspace({
   const [musicSpeed, setMusicSpeed] = useState(1)
   const [musicVolume, setMusicVolume] = useState(OUTPUT_MEDIA_VOLUME * 100)
   const musicOptionsId = useId()
+  const [musicOptionsOpen, setMusicOptionsOpen] = useState(false)
+  const musicControlsRef = useRef<HTMLDivElement>(null)
+  const musicOptionsRef = useRef<HTMLDivElement>(null)
+  const musicOptionsButtonRef = useRef<HTMLButtonElement>(null)
   const musicRef = useRef<HTMLAudioElement | null>(null)
   const listScrollRef = useRef<HTMLUListElement>(null)
   const entryLoadGen = useRef(0)
@@ -386,7 +390,34 @@ export function HymnsWorkspace({
 
   useEffect(() => {
     stopHymnMusic()
+    setMusicOptionsOpen(false)
   }, [entry?.id, hymnNumber, stopHymnMusic])
+
+  useEffect(() => {
+    if (!musicOptionsOpen || !musicPath) return
+    const close = (): void => setMusicOptionsOpen(false)
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.target instanceof Node && !musicControlsRef.current?.contains(event.target)) close()
+    }
+    const onScroll = (event: Event): void => {
+      // The speed list itself must remain scrollable.
+      if (!(event.target instanceof Node && musicOptionsRef.current?.contains(event.target))) close()
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || musicOptionsRef.current?.querySelector('[role="listbox"]')) return
+      event.preventDefault()
+      musicOptionsButtonRef.current?.focus({ preventScroll: true })
+      close()
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('scroll', onScroll, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('scroll', onScroll, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [musicOptionsOpen, musicPath])
 
   useEffect(() => {
     if (!hymnsLive) stopHymnMusic()
@@ -1034,7 +1065,7 @@ export function HymnsWorkspace({
           </ul>
         </aside>
 
-        <section className="hymns-detail" aria-live="polite">
+        <section className="hymns-detail" aria-live="polite" data-adw-select-boundary>
           {!selectedId ? (
             <p className="adw-caption">Select a hymn from the list.</p>
           ) : entryLoading && !entry ? (
@@ -1059,6 +1090,7 @@ export function HymnsWorkspace({
                   {musicPath ? (
                     <div
                       key={musicPath}
+                      ref={musicControlsRef}
                       className="hymns-music-controls"
                       role="group"
                       aria-label="Hymn music"
@@ -1079,22 +1111,33 @@ export function HymnsWorkspace({
                       <button
                         type="button"
                         className="adw-button adw-button--flat hymns-music-controls__options"
-                        popoverTarget={musicOptionsId}
+                        ref={musicOptionsButtonRef}
+                        aria-controls={musicOptionsId}
+                        aria-expanded={musicOptionsOpen}
+                        onClick={() => setMusicOptionsOpen((open) => !open)}
                         aria-label={`Hymn playback options, ${musicSpeed}× speed`}
                         title="Playback speed and volume"
                       >
                         {musicSpeed}× <AppIcon name="caretDown" size={12} />
                       </button>
-                      <div id={musicOptionsId} className="hymns-music-controls__popover" popover="auto">
+                      <div
+                        id={musicOptionsId}
+                        ref={musicOptionsRef}
+                        className="hymns-music-controls__popover"
+                        data-adw-select-portal
+                        hidden={!musicOptionsOpen}
+                      >
                         <div className="hymns-music-controls__row">
                           <span>Speed</span>
-                          <AdwSelect
-                            className="hymns-music-controls__speed"
-                            aria-label="Playback speed"
-                            value={String(musicSpeed)}
-                            options={hymnMusicSpeedOptions}
-                            onChange={(speed) => changeMusicSpeed(Number(speed))}
-                          />
+                          {musicOptionsOpen ? (
+                            <AdwSelect
+                              className="hymns-music-controls__speed"
+                              aria-label="Playback speed"
+                              value={String(musicSpeed)}
+                              options={hymnMusicSpeedOptions}
+                              onChange={(speed) => changeMusicSpeed(Number(speed))}
+                            />
+                          ) : null}
                         </div>
                         <div className="hymns-music-controls__row">
                           <span>Volume</span>

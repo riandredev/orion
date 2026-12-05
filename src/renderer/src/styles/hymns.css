@@ -233,6 +233,7 @@
 }
 
 .hymns-music-controls {
+  position: relative;
   display: inline-flex;
   border: 1px solid var(--adw-border-strong);
   border-radius: var(--adw-radius-xs);
@@ -255,11 +256,10 @@
 }
 
 .hymns-music-controls__popover {
-  position-area: block-end span-inline-start;
-  position-try-fallbacks: flip-block, flip-inline;
-  overflow: visible;
-  justify-self: end;
-  margin: 4px 0;
+  position: absolute;
+  z-index: 1;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-start: 0;
   width: 12rem;
   padding: 12px;
   border: 1px solid var(--adw-border-strong);
@@ -366,6 +366,7 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  isolation: isolate;
   padding: 20px 24px;
 }
 

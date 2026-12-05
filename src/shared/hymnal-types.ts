@@ -36,6 +36,8 @@ export type HymnSummary = {
 
 export type HymnEntry = HymnSummary & {
   stanzas: HymnStanza[]
+  /** Lyrics saved by the editor have intentional line breaks. */
+  preserveLineBreaks?: true
 }
 
 /** Portable import bundle (one JSON file). */

@@ -8,7 +8,7 @@ describe('normalizeBundledHymnalMeta', () => {
       id: 'adventist-1-afrikaans',
       label: 'Custom',
       abbr: 'AF',
-      language: 'xx',
+      language: 'other',
       source: 'user',
       hymnCount: 10
     }

@@ -1,6 +1,7 @@
 import { app, dialog } from 'electron'
 import { existsSync, type Dirent } from 'fs'
-import { chmod, cp, mkdir, readdir, readFile, writeFile } from 'fs/promises'
+import { randomUUID } from 'crypto'
+import { chmod, cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { basename, extname, join } from 'path'
 import { parseHymnalTextDocument } from '../shared/hymnal-stanza-format'
 import { enrichHymnSummaries, hymnSummaryFromEntry } from '../shared/hymnal-summary'
@@ -26,6 +27,14 @@ type CachedHymnal = {
 }
 
 const cache = new Map<string, CachedHymnal>()
+let hymnalWrites = Promise.resolve()
+
+/** Keep the library's ownership checks and writes in the same queue as hymn edits. */
+export function withHymnalFileChanges<T>(work: () => Promise<T>): Promise<T> {
+  const next = hymnalWrites.then(work)
+  hymnalWrites = next.then(() => undefined, () => undefined)
+  return next
+}
 
 /** Legacy demo books — never list or load. */
 const DEPRECATED_HYMNAL_IDS = new Set(['orion-sample-af', 'orion-sample-en'])
@@ -86,6 +95,17 @@ async function readJson<T>(path: string): Promise<T> {
   return JSON.parse(await readFile(path, 'utf8')) as T
 }
 
+export async function isUserHymnal(hymnalId: string): Promise<boolean> {
+  if (!hymnalId || hymnalId === '.' || hymnalId === '..' || /[\\/:]/.test(hymnalId)) return false
+  try {
+    const meta = await readJson<Pick<HymnalMeta, 'source'>>(join(userHymnalsRoot(), hymnalId, 'meta.json'))
+    return meta.source === 'user'
+  } catch (error) {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
 async function discoverHymnalDirs(): Promise<{ id: string; dir: string; source: 'builtin' | 'user' }[]> {
   const out: { id: string; dir: string; source: 'builtin' | 'user' }[] = []
   for (const root of [hymnalsRoot(), userHymnalsRoot()]) {
@@ -111,7 +131,10 @@ async function loadHymnalFromDir(
   source: 'builtin' | 'user'
 ): Promise<CachedHymnal | null> {
   try {
-    const metaRaw = await readJson<Omit<HymnalMeta, 'source' | 'hymnCount'> & { hymnCount?: number }>(
+    const metaRaw = await readJson<Omit<HymnalMeta, 'source' | 'hymnCount'> & {
+      source?: HymnalMeta['source']
+      hymnCount?: number
+    }>(
       join(dir, 'meta.json')
     )
     const index = await readJson<HymnalIndexFile>(join(dir, 'index.json'))
@@ -119,14 +142,17 @@ async function loadHymnalFromDir(
     const hymnsById = new Map<string, HymnEntry>()
     for (const h of hymnsFile.hymns) hymnsById.set(h.id, h)
     const hymns = hymnsFile.hymns
-    const summaries = enrichHymnSummaries(index.summaries, hymns)
+    const userOwned = source === 'user' && metaRaw.source === 'user'
+    const summaries = userOwned
+      ? hymns.map(hymnSummaryFromEntry)
+      : enrichHymnSummaries(index.summaries, hymns)
     const meta: HymnalMeta = normalizeBundledHymnalMeta({
       id: metaRaw.id ?? id,
       label: metaRaw.label,
       abbr: metaRaw.abbr ?? metaRaw.label.slice(0, 12),
       language: metaRaw.language ?? 'other',
       source,
-      hymnCount: metaRaw.hymnCount ?? summaries.length
+      hymnCount: userOwned ? summaries.length : metaRaw.hymnCount ?? summaries.length
     })
     return { meta, summaries, hymnsById }
   } catch {
@@ -176,7 +202,11 @@ async function materializeHymnalForEditing(hymnalId: string): Promise<CachedHymn
   }
 }
 
-export async function listInstalledHymnals(): Promise<HymnalMeta[]> {
+export function listInstalledHymnals(): Promise<HymnalMeta[]> {
+  return withHymnalFileChanges(readInstalledHymnals)
+}
+
+async function readInstalledHymnals(): Promise<HymnalMeta[]> {
   const dirs = await discoverHymnalDirs()
   const byId = new Map<string, HymnalMeta>()
   for (const row of dirs) {
@@ -202,15 +232,15 @@ export async function listInstalledHymnals(): Promise<HymnalMeta[]> {
   })
 }
 
-export async function getHymnalIndex(hymnalId: string): Promise<HymnSummary[]> {
-  const loaded = await ensureCached(hymnalId)
-  return loaded?.summaries ?? []
+export function getHymnalIndex(hymnalId: string): Promise<HymnSummary[]> {
+  return withHymnalFileChanges(async () => (await ensureCached(hymnalId))?.summaries ?? [])
 }
 
-export async function getHymnEntry(hymnalId: string, hymnId: string): Promise<HymnEntry | null> {
-  const loaded = await ensureCached(hymnalId)
-  const entry = loaded?.hymnsById.get(hymnId) ?? null
-  return entry ? normalizeHymnEntry(entry) : null
+export function getHymnEntry(hymnalId: string, hymnId: string): Promise<HymnEntry | null> {
+  return withHymnalFileChanges(async () => {
+    const entry = (await ensureCached(hymnalId))?.hymnsById.get(hymnId)
+    return entry ? normalizeHymnEntry(entry) : null
+  })
 }
 
 async function writeHymnalPackage(
@@ -381,14 +411,25 @@ async function persistCachedHymnal(loaded: CachedHymnal): Promise<void> {
   try {
     await mkdir(dir, { recursive: true })
     await ensureWritableTree(dir)
-    await writeFile(join(dir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8')
-    await writeFile(join(dir, 'index.json'), JSON.stringify({ summaries } satisfies HymnalIndexFile), 'utf8')
-    await writeFile(join(dir, 'hymns.json'), JSON.stringify({ hymns } satisfies HymnalHymnsFile), 'utf8')
+    await replaceHymnalJson(join(dir, 'meta.json'), meta)
+    await replaceHymnalJson(join(dir, 'index.json'), { summaries } satisfies HymnalIndexFile)
+    // Commit the lyrics last. The user copy's index is derived from these on load.
+    await replaceHymnalJson(join(dir, 'hymns.json'), { hymns } satisfies HymnalHymnsFile)
   } catch (err) {
     throw hymnWriteError(err)
   }
   loaded.meta = meta
   loaded.summaries = summaries
+}
+
+async function replaceHymnalJson(path: string, contents: unknown): Promise<void> {
+  const temp = `${path}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temp, JSON.stringify(contents), 'utf8')
+    await rename(temp, path)
+  } finally {
+    await rm(temp, { force: true }).catch(() => undefined)
+  }
 }
 
 export async function ensurePersonalHymnal(): Promise<HymnalMeta> {
@@ -406,7 +447,7 @@ export async function ensurePersonalHymnal(): Promise<HymnalMeta> {
   )
 }
 
-export async function upsertHymnEntry(
+export function upsertHymnEntry(
   hymnalId: string,
   input: {
     id?: string
@@ -414,6 +455,13 @@ export async function upsertHymnEntry(
     title: string
     stanzas: HymnEntry['stanzas']
   }
+): Promise<HymnEntry> {
+  return withHymnalFileChanges(() => saveHymnEntry(hymnalId, input))
+}
+
+async function saveHymnEntry(
+  hymnalId: string,
+  input: { id?: string } & Pick<HymnEntry, 'number' | 'title' | 'stanzas'>
 ): Promise<HymnEntry> {
   let loaded = await ensureCached(hymnalId)
   if (!loaded) throw new Error('Hymnal not found')
@@ -436,15 +484,21 @@ export async function upsertHymnEntry(
     hymnalId,
     number: input.number,
     title: input.title.trim(),
-    stanzas: input.stanzas
+    author: loaded.hymnsById.get(id)?.author,
+    stanzas: input.stanzas,
+    preserveLineBreaks: true
   }
-  loaded.hymnsById.set(id, entry)
-  await persistCachedHymnal(loaded)
-  cache.set(hymnalId, loaded)
+  const updated = { ...loaded, hymnsById: new Map(loaded.hymnsById).set(id, entry) }
+  await persistCachedHymnal(updated)
+  cache.set(hymnalId, updated)
   return entry
 }
 
-export async function deleteHymnEntry(hymnalId: string, hymnId: string): Promise<boolean> {
+export function deleteHymnEntry(hymnalId: string, hymnId: string): Promise<boolean> {
+  return withHymnalFileChanges(() => removeHymnEntry(hymnalId, hymnId))
+}
+
+async function removeHymnEntry(hymnalId: string, hymnId: string): Promise<boolean> {
   let loaded = await ensureCached(hymnalId)
   if (!loaded) return false
   if (loaded.meta.source !== 'user') {
@@ -457,9 +511,10 @@ export async function deleteHymnEntry(hymnalId: string, hymnId: string): Promise
       loaded = await materializeHymnalForEditing(hymnalId)
     }
   }
-  if (!loaded.hymnsById.delete(hymnId)) return false
-  await persistCachedHymnal(loaded)
-  cache.set(hymnalId, loaded)
+  const updated = { ...loaded, hymnsById: new Map(loaded.hymnsById) }
+  if (!updated.hymnsById.delete(hymnId)) return false
+  await persistCachedHymnal(updated)
+  cache.set(hymnalId, updated)
   return true
 }
 

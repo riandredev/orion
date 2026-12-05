@@ -22,7 +22,7 @@ import { is } from './env'
 import { biblesRoot, imagesRoot, mediaRoot, orderImagesRoot } from './paths'
 import { isPathUnderRoot } from './projection-paths'
 import { getMainAppWindow } from './projection'
-import { invalidateHymnalCache } from './hymnals'
+import { invalidateHymnalCache, isUserHymnal, withHymnalFileChanges } from './hymnals'
 
 const CATALOG_URL = 'https://raw.githubusercontent.com/riandredev/orion/main/bundles/catalog.json'
 const KINDS = ['order-images', 'hymnals', 'bibles', 'images', 'media'] as const
@@ -332,11 +332,26 @@ async function listFiles(root: string): Promise<{ rel: string; abs: string }[]> 
   return out
 }
 
+function userHymnalProtection(): (relativePath: string) => Promise<boolean> {
+  const checks = new Map<string, Promise<boolean>>()
+  return (relativePath) => {
+    const [kind, id, file] = relativePath.split('/')
+    if (kind !== 'hymnals' || !id || !file) return Promise.resolve(false)
+    let check = checks.get(id)
+    if (!check) {
+      check = isUserHymnal(id)
+      checks.set(id, check)
+    }
+    return check
+  }
+}
+
 async function applyTree(root: string, manifest: LibraryManifest, onProgress: (done: number, total: number) => void): Promise<void> {
   const previous = await readIndex(manifest.id)
   const state = await readFileState(manifest.id)
   const files = (await listFiles(root)).filter((file) => file.rel !== 'manifest.json')
   const next: InstallIndex = {}
+  const protectsHymnal = userHymnalProtection()
   let done = 0
   for (const file of files) {
     const kind = KINDS.find((item) => file.rel === item || file.rel.startsWith(`${item}/`))
@@ -344,6 +359,7 @@ async function applyTree(root: string, manifest: LibraryManifest, onProgress: (d
     onProgress(done, files.length)
     if (!kind) continue
     if (state.removed.has(file.rel)) continue
+    if (kind === 'hymnals' && await protectsHymnal(file.rel)) continue
     const within = file.rel.slice(kind.length + 1)
     if (!within) continue
     const destRoot = kindRoot(kind)
@@ -367,6 +383,7 @@ async function applyTree(root: string, manifest: LibraryManifest, onProgress: (d
   }
   for (const [rel, sha] of Object.entries(previous)) {
     if (next[rel] != null || state.removed.has(rel)) continue
+    if (rel.startsWith('hymnals/') && await protectsHymnal(rel)) continue
     const target = destinationFor(rel)
     if (!target) continue
     try {
@@ -462,10 +479,12 @@ export async function installLibrary(id: string): Promise<{ ok: true } | { ok: f
     if (manifest.version !== entry.version) {
       return { ok: false, message: 'The downloaded library does not match the catalog.' }
     }
-    await applyTree(temp, manifest, (done, total) => {
-      const percent = total === 0 ? 100 : Math.round((done / total) * 100)
-      emit({ id, phase: 'installing', percent, message: 'Adding new library files…' })
-    })
+    await withHymnalFileChanges(() =>
+      applyTree(temp, manifest, (done, total) => {
+        const percent = total === 0 ? 100 : Math.round((done / total) * 100)
+        emit({ id, phase: 'installing', percent, message: 'Adding new library files…' })
+      })
+    )
     return { ok: true }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'The library could not be installed.'
@@ -480,41 +499,44 @@ export async function installLibrary(id: string): Promise<{ ok: true } | { ok: f
 export async function uninstallLibrary(id: string): Promise<{ ok: true } | { ok: false; message: string }> {
   if (installing) return { ok: false, message: 'A library is already being installed.' }
   if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) return { ok: false, message: 'That library is not available.' }
-  const installed = await readInstalled()
-  if (!installed.some((item) => item.id === id)) return { ok: false, message: 'That library is not installed.' }
   installing = true
   try {
-    const index = await readIndex(id)
-    const state = await readFileState(id)
-    const others = installed.filter((item) => item.id !== id)
-    const otherIndexes = await Promise.all(others.map(async (item) => readIndex(item.id)))
-    for (const [rel, sha] of Object.entries(index)) {
-      const target = destinationFor(rel)
-      if (!target) continue
-      try {
-        let liveSha: string | null = null
-        if ((await stat(target.dest)).isFile()) liveSha = await sha256File(target.dest)
-        const claimedByAnotherLibrary = otherIndexes.some((other) => other[rel] === sha)
-        if (!libraryUninstallRemoves(sha, liveSha, state.removed.has(rel), claimedByAnotherLibrary)) continue
-        await rm(target.dest)
-        await removeEmptyParents(target.dest, target.root)
-      } catch {
-        /* a missing or locked file stays as it is */
-      }
-    }
-    await rm(indexPath(id), { force: true }).catch(() => undefined)
-    await rm(libraryFilesPath(id), { force: true }).catch(() => undefined)
-    await writeFile(
-      installedPath(),
-      JSON.stringify(installed.filter((item) => item.id !== id), null, 2),
-      'utf8'
-    )
-    invalidateHymnalCache()
-    return { ok: true }
+    const removed = await withHymnalFileChanges(() => removeLibraryFiles(id))
+    return removed ? { ok: true } : { ok: false, message: 'That library is not installed.' }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'The library could not be removed.'
     return { ok: false, message }
   } finally {
     installing = false
   }
+}
+
+async function removeLibraryFiles(id: string): Promise<boolean> {
+  const installed = await readInstalled()
+  const others = installed.filter((item) => item.id !== id)
+  if (others.length === installed.length) return false
+  const index = await readIndex(id)
+  const state = await readFileState(id)
+  const otherIndexes = await Promise.all(others.map(async (item) => readIndex(item.id)))
+  const protectsHymnal = userHymnalProtection()
+  for (const [rel, sha] of Object.entries(index)) {
+    if (rel.startsWith('hymnals/') && await protectsHymnal(rel)) continue
+    const target = destinationFor(rel)
+    if (!target) continue
+    try {
+      let liveSha: string | null = null
+      if ((await stat(target.dest)).isFile()) liveSha = await sha256File(target.dest)
+      const claimedByAnotherLibrary = otherIndexes.some((other) => other[rel] === sha)
+      if (!libraryUninstallRemoves(sha, liveSha, state.removed.has(rel), claimedByAnotherLibrary)) continue
+      await rm(target.dest)
+      await removeEmptyParents(target.dest, target.root)
+    } catch {
+      /* a missing or locked file stays as it is */
+    }
+  }
+  await rm(indexPath(id), { force: true }).catch(() => undefined)
+  await rm(libraryFilesPath(id), { force: true }).catch(() => undefined)
+  await writeFile(installedPath(), JSON.stringify(others, null, 2), 'utf8')
+  invalidateHymnalCache()
+  return true
 }

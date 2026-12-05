@@ -67,10 +67,13 @@ export function splitLinesOnSlideMarker(lines: string[]): string[][] {
 }
 
 /** Expand stanzas so each hyphen chunk becomes its own stanza (same verse/refrain kind). */
-export function expandStanzasForSlides(stanzas: HymnStanza[]): HymnStanza[] {
+export function expandStanzasForSlides(
+  stanzas: HymnStanza[],
+  preserveLineBreaks = false
+): HymnStanza[] {
   const out: HymnStanza[] = []
   for (const stanza of stanzas) {
-    const joined = joinLegacySoftWrapLines(stanza.lines)
+    const joined = preserveLineBreaks ? stanza.lines : joinLegacySoftWrapLines(stanza.lines)
     const chunks = splitLinesOnSlideMarker(joined)
     if (chunks.length <= 1) {
       const lines = chunks[0] ?? joined.filter((l) => !isSlideSplitMarker(l))
@@ -85,7 +88,7 @@ export function expandStanzasForSlides(stanzas: HymnStanza[]): HymnStanza[] {
 }
 
 export function normalizeHymnEntry(entry: HymnEntry): HymnEntry {
-  return { ...entry, stanzas: expandStanzasForSlides(entry.stanzas) }
+  return { ...entry, stanzas: expandStanzasForSlides(entry.stanzas, entry.preserveLineBreaks) }
 }
 
 export function listHymnVerseNumbers(stanzas: HymnStanza[]): number[] {

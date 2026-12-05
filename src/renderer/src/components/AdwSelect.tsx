@@ -43,9 +43,8 @@ export function AdwSelect<T extends string>({
   const menuRef = useRef<HTMLUListElement>(null)
   const listId = useId()
   const selected = options.find((o) => o.value === value)
-  // A body portal would render underneath a native popover in the top layer.
-  const parentPopover = open ? rootRef.current?.closest<HTMLElement>('[popover]') : null
-  const portalRoot = open ? parentPopover ?? getModalPortalRoot() : null
+  const localPortal = open ? rootRef.current?.closest<HTMLElement>('[data-adw-select-portal]') : null
+  const portalRoot = open ? localPortal ?? getModalPortalRoot() : null
 
   useLayoutEffect(() => {
     if (!portalRoot) return
@@ -55,16 +54,17 @@ export function AdwSelect<T extends string>({
       const rect = trigger.getBoundingClientRect()
       const portalRect = portalRoot.getBoundingClientRect()
       const menuHeight = Math.min(240, options.length * 32 + 8)
-      const spaceBelow = (parentPopover ? window.innerHeight : portalRect.bottom) - rect.bottom
-      const spaceAbove = rect.top - (parentPopover ? 0 : portalRect.top)
+      const boundary = localPortal?.closest('[data-adw-select-boundary]')?.getBoundingClientRect()
+      const spaceBelow = (boundary?.bottom ?? portalRect.bottom) - rect.bottom
+      const spaceAbove = rect.top - (boundary?.top ?? portalRect.top)
       const openUp = spaceBelow < menuHeight + 8 && spaceAbove > spaceBelow
-      const maxHeight = parentPopover ? Math.max(0, Math.min(240, (openUp ? spaceAbove : spaceBelow) - 8)) : undefined
+      const maxHeight = boundary ? Math.max(0, Math.min(240, (openUp ? spaceAbove : spaceBelow) - 8)) : undefined
       setMenuStyle({
         position: 'absolute',
         left: rect.left - portalRect.left,
         width: rect.width,
         top: openUp
-          ? parentPopover
+          ? boundary
             ? rect.top - portalRect.top - Math.min(menuHeight, maxHeight ?? menuHeight) - 4
             : Math.max(8, rect.top - portalRect.top - menuHeight - 4)
           : rect.bottom - portalRect.top + 4,
@@ -81,7 +81,7 @@ export function AdwSelect<T extends string>({
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
-  }, [portalRoot, parentPopover, options.length])
+  }, [portalRoot, localPortal, options.length])
 
   useEffect(() => {
     if (!open) return
@@ -92,24 +92,19 @@ export function AdwSelect<T extends string>({
     }
     const onDocKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
-      if (parentPopover) {
+      if (localPortal) {
         event.preventDefault()
-        triggerRef.current?.focus()
+        triggerRef.current?.focus({ preventScroll: true })
       }
       setOpen(false)
     }
-    const onPopoverToggle = (): void => {
-      if (!parentPopover?.matches(':popover-open')) setOpen(false)
-    }
-    parentPopover?.addEventListener('toggle', onPopoverToggle)
     document.addEventListener('mousedown', onDocPointer)
     document.addEventListener('keydown', onDocKey)
     return () => {
-      parentPopover?.removeEventListener('toggle', onPopoverToggle)
       document.removeEventListener('mousedown', onDocPointer)
       document.removeEventListener('keydown', onDocKey)
     }
-  }, [open, parentPopover])
+  }, [open, localPortal])
 
   function onTriggerKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>): void {
     if (disabled) return
@@ -172,7 +167,7 @@ export function AdwSelect<T extends string>({
                       onClick={() => {
                         onChange(opt.value)
                         setOpen(false)
-                        if (parentPopover) triggerRef.current?.focus()
+                        if (localPortal) triggerRef.current?.focus({ preventScroll: true })
                       }}
                     >
                       {opt.icon ? <span className="adw-select__icon">{opt.icon}</span> : null}
