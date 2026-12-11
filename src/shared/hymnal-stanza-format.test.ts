@@ -57,6 +57,19 @@ Sing`
     expect(parsed.stanzas[1]?.kind).toBe('chorus')
   })
 
+  it('keeps a Bibsoft carriage return inside the title instead of verse 1', () => {
+    const parsed = parseHymnEditorFields(
+      4,
+      'Eng’lestemme Klink \rGedurig',
+      `[V1]
+Eng’lestemme klink gedurig
+juigend voor U troon:`
+    )
+    expect(parsed.title).toBe('Eng’lestemme Klink Gedurig')
+    expect(parsed.stanzas).toHaveLength(1)
+    expect(parsed.stanzas[0]?.lines[0]).toBe('Eng’lestemme klink gedurig')
+  })
+
   it('keeps lyric lines across blank editor spacing', () => {
     const parsed = parseHymnEditorFields(
       164,

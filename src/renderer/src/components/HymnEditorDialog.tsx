@@ -8,6 +8,7 @@ import {
 } from 'react'
 import {
   HYMN_EDITOR_BODY_DEFAULT,
+  flattenHymnField,
   hymnEntryToEditorBody,
   parseHymnEditorFields,
   stanzaDisplayTag
@@ -50,7 +51,7 @@ export function HymnEditorDialog({
       setError(null)
       if (entry) {
         setNumber(entry.number)
-        setTitle(entry.title)
+        setTitle(flattenHymnField(entry.title))
         setBody(hymnEntryToEditorBody(entry))
       } else {
         setNumber(1)

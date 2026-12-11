@@ -1,4 +1,31 @@
+import { flattenHymnField } from './hymnal-stanza-format'
 import type { HymnEntry, HymnStanza } from './hymnal-types'
+
+const EMBEDDED_TITLE = /^@title\s+(.+)$/i
+const EMBEDDED_NUMBER = /^@number\s+\d+$/i
+const FALLBACK_TITLE = /^Hymn\s+\d+$/i
+
+/** Drop `@title` / `@number` lines that the editor once saved as lyrics. */
+export function repairEmbeddedHymnHeaders(entry: HymnEntry): HymnEntry {
+  let title = flattenHymnField(entry.title)
+  const stanzas: HymnStanza[] = []
+  for (const stanza of entry.stanzas) {
+    const lines: string[] = []
+    for (const raw of stanza.lines) {
+      const line = flattenHymnField(raw)
+      const titleMatch = EMBEDDED_TITLE.exec(line)
+      if (titleMatch) {
+        const recovered = flattenHymnField(titleMatch[1] ?? '')
+        if (recovered && (!title || FALLBACK_TITLE.test(title))) title = recovered
+        continue
+      }
+      if (EMBEDDED_NUMBER.test(line)) continue
+      if (line) lines.push(line)
+    }
+    if (lines.length > 0) stanzas.push({ ...stanza, lines })
+  }
+  return { ...entry, title, stanzas }
+}
 
 /** Bibsoft / legacy marker: split one verse across two projection slides. */
 export function isSlideSplitMarker(line: string): boolean {
@@ -88,7 +115,11 @@ export function expandStanzasForSlides(
 }
 
 export function normalizeHymnEntry(entry: HymnEntry): HymnEntry {
-  return { ...entry, stanzas: expandStanzasForSlides(entry.stanzas, entry.preserveLineBreaks) }
+  const repaired = repairEmbeddedHymnHeaders(entry)
+  return {
+    ...repaired,
+    stanzas: expandStanzasForSlides(repaired.stanzas, repaired.preserveLineBreaks)
+  }
 }
 
 export function listHymnVerseNumbers(stanzas: HymnStanza[]): number[] {

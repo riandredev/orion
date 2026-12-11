@@ -3,6 +3,7 @@ import {
   expandStanzasForSlides,
   isSlideSplitMarker,
   joinLegacySoftWrapLines,
+  normalizeHymnEntry,
   splitLinesOnSlideMarker
 } from './hymnal-line-split'
 
@@ -68,6 +69,22 @@ describe('hymnal-line-split', () => {
       'tot ek U ook bemin;'
     ]
     expect(joinLegacySoftWrapLines(lines)).toEqual(lines)
+  })
+
+  it('lifts a saved @title lyric back into the hymn title', () => {
+    const entry = normalizeHymnEntry({
+      id: 'h004',
+      hymnalId: 'adventist-1-afrikaans',
+      number: 4,
+      title: 'Hymn 4',
+      author: 'Francis Pott',
+      stanzas: [
+        { kind: 'verse', verse: 1, lines: ['@title Eng’lestemme Klink \rGedurig'] },
+        { kind: 'verse', verse: 1, lines: ['Eng’lestemme klink gedurig'] }
+      ]
+    })
+    expect(entry.title).toBe('Eng’lestemme Klink Gedurig')
+    expect(entry.stanzas).toEqual([{ kind: 'verse', verse: 1, lines: ['Eng’lestemme klink gedurig'] }])
   })
 
   it('joins only short halves inside a mixed stanza', () => {

@@ -3,6 +3,15 @@ import type { HymnStanza, HymnStanzaKind, HymnalStanzaTagStyle } from './hymnal-
 const HEADER_NUMBER = /^@number\s+(\d+)\s*$/i
 const HEADER_TITLE = /^@title\s+(.+)\s*$/i
 
+/**
+ * Bibsoft titles often contain a bare `\r` where the old column wrapped.
+ * `.` does not match `\r`, so `@title Foo\rBar` fails the header regex and
+ * is stored as a lyric line (shown as verse 1).
+ */
+export function flattenHymnField(value: string): string {
+  return value.replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/[ \t]+/g, ' ').trim()
+}
+
 /** Bracket/brace headers in `.hymn` text imports and authoring. */
 const STANZA_HEADER =
   /^\[(V|Verse)\s*(\d+)\]|^\{(R|Refrain|C|Chorus|B|Bridge|Intro)\}\s*$|^\[([^\]]+)\]\s*$/i
@@ -139,23 +148,23 @@ export function parseHymnTextDocument(text: string): {
   }
 
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trimEnd()
     // Blank lines are editor spacing only — they must not end a stanza.
     // Stanzas end on the next header (or EOF). Enter = a lyric line; empty Enter = ignored.
-    if (!line.trim()) {
+    const line = flattenHymnField(raw)
+    if (!line) {
       continue
     }
-    const numM = HEADER_NUMBER.exec(line.trim())
+    const numM = HEADER_NUMBER.exec(line)
     if (numM) {
       number = Number(numM[1])
       continue
     }
-    const titleM = HEADER_TITLE.exec(line.trim())
+    const titleM = HEADER_TITLE.exec(line)
     if (titleM) {
-      title = titleM[1].trim()
+      title = flattenHymnField(titleM[1])
       continue
     }
-    const header = parseStanzaHeaderLine(line.trim())
+    const header = parseStanzaHeaderLine(line)
     if (header) {
       flush()
       current = { ...header, lines: [] }
@@ -236,7 +245,7 @@ export function hymnStanzasToEditorBody(stanzas: HymnStanza[]): string {
 }
 
 export function composeHymnEditorDocument(number: number, title: string, body: string): string {
-  return `@number ${number}\n@title ${title.trim()}\n\n${body.trim()}`
+  return `@number ${number}\n@title ${flattenHymnField(title)}\n\n${body.trim()}`
 }
 
 export function parseHymnEditorFields(
@@ -254,7 +263,7 @@ export function parseHymnEditorFields(
   }
   return {
     number: number > 0 ? number : parsed.number,
-    title: parsed.title.trim(),
+    title: flattenHymnField(parsed.title),
     stanzas: parsed.stanzas
   }
 }
